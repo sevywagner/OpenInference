@@ -1,4 +1,3 @@
-
 # InferenceEngine
 
 **v0.0.1** · **CUDA C++** · **Work in progress**
@@ -9,7 +8,7 @@ A GPU-first language-model inference engine built from the ground up in CUDA C++
 
 ## Current state — v0.0.1
 
-The project currently includes the core infrastructure, a custom attention kernel, and a baseline RMSNorm kernel. **The inference engine is not yet end-to-end functional**; the tokenizer, execution path, and driver are still being developed.
+The project currently includes the core infrastructure, custom attention kernels for both the prefill and decode phases, and a baseline RMSNorm kernel. **The inference engine is not yet end-to-end functional**; the tokenizer, execution path, and driver are still being developed.
 
 | Component | Status | Description |
 | --- | --- | --- |
@@ -18,20 +17,36 @@ The project currently includes the core infrastructure, a custom attention kerne
 | **Tensors** | Implemented | Foundational tensor containers and host/device data handling. |
 | **Matrix multiplication** | Implemented | GPU matrix multiplication backed by **cuBLAS**. |
 | **Fused attention prefill** | Implemented | Custom causal grouped-query attention (GQA) prefill kernel, written with **CuTe** and Tensor Core MMA instructions. |
+| **Fused attention decode** | Implemented | Custom split-KV GQA decode kernel using **CuTe** and Tensor Core MMA instructions, accompanied by a hierarchical multiwarp reduction kernel. |
 | **RMSNorm** | Implemented | Custom fused RMS normalization kernel using warp shuffles and shared-memory reduction, supporting in-place and out-of-place output. |
 | **Numerical tests** | Available | GoogleTest suite covering matrix multiplication and comparing attention and RMSNorm kernels against CPU references. |
 
-### Custom fused attention kernel
+### Custom fused attention kernels
 
-The primary GPU milestone in v0.0.1 is a **fused, FlashAttention-style causal GQA prefill kernel** that I designed and implemented myself using **CuTe**, the low-level tensor programming framework within NVIDIA CUTLASS.
+The primary GPU milestones in v0.0.1 are custom **FlashAttention-style GQA prefill and decode kernels** that I designed and implemented myself using **CuTe**, the low-level tensor programming framework within NVIDIA CUTLASS.
 
-The kernel uses Tensor Core matrix multiply-accumulate instructions for both attention-score computation and the attention/value product, with online softmax to avoid materializing the full attention matrix in global memory.
+#### Prefill-phase attention
+
+The prefill kernel uses Tensor Core matrix multiply-accumulate instructions for both attention-score computation and the attention/value product, with online softmax to avoid materializing the full attention matrix in global memory.
+
+#### Decode-phase attention
+
+The decode phase uses a dedicated two-kernel implementation designed to expose parallelism along the KV sequence dimension, compensating for the singleton query sequence dimension during autoregressive generation.
+
+The implementation consists of:
+
+- **Split-KV attention kernel:** Distributes KV partitions across independent CTAs, each responsible for a single query head and KV partition. Both matrix multiplication operations are formulated such that the singleton dimension maps to the smaller output dimension of the Tensor Core MMA instruction. Each CTA computes its partial attention output, local softmax maximum, and local softmax denominator. Warp shuffle operations redistribute the softmax probabilities directly between register fragments for the subsequent attention/value product.
+- **Multiwarp reduction kernel:** Assigns each CTA to a query head and distributes KV partitions across independent warps. A hierarchical maximum reduction determines the global softmax maximum for the query head, after which each warp accumulates its assigned partial outputs and denominators with the appropriate exponential correction factors. A shared-memory tree reduction combines the warp-local partial outputs, followed by final normalization and writeback to global memory.
+
+The reduction kernel uses a configurable upper bound on the number of warps per CTA, allowing it to accommodate increasing context lengths without unbounded growth in per-CTA resource requirements.
+
+Both attention implementations use FP16 Tensor Core operands with FP32 accumulation.
 
 **Current limitations:**
 
 - Designed around **SM80 Tensor Core instructions** and compilable for **NVIDIA Ampere and newer GPUs** with an appropriate CUDA toolchain.
 - Currently configured specifically for **128-dimensional attention heads** (`head_dim = 128`).
-- Supports the **prefill** phase; a separate decode kernel is planned.
+- Both prefill and decode implementations are baseline kernels, with further performance optimizations and architecture-specific implementations planned.
 
 The current head-dimension restriction is primarily a matter of the host-side problem and CTA tile shapes, rather than a fundamental limitation of the approach. Support for additional head dimensions is an immediate next step.
 
@@ -41,7 +56,7 @@ The current head-dimension restriction is primarily a matter of the host-side pr
 | --- | --- |
 | **CUDA C++ / CUDA Toolkit** | Core implementation, device memory management, and GPU kernel execution. |
 | **cuBLAS (cuBLASLt)** | GPU matrix multiplication. |
-| **NVIDIA CUTLASS / CuTe** | Low-level tensor layouts, data movement, and Tensor Core MMA operations used by the custom attention kernel. |
+| **NVIDIA CUTLASS / CuTe** | Low-level tensor layouts, data movement, and Tensor Core MMA operations used by the custom attention kernels. |
 | **CMake 4.0+** | Build configuration. |
 | **GoogleTest** | Numerical correctness tests. |
 
@@ -70,8 +85,9 @@ The attention and RMSNorm tests compare GPU outputs against CPU reference implem
 
 ### Immediate plans
 
-- [ ] Extend the existing attention prefill kernel to additional head dimensions by adjusting the host-side problem and CTA tile configurations.
-- [ ] Implement a dedicated **attention decode kernel**.
+- [x] Implement a custom **RMSNorm kernel**.
+- [x] Implement a dedicated **attention decode kernel**.
+- [ ] Extend the existing attention kernels to additional head dimensions by adjusting the host-side problem and CTA tile configurations.
 - [ ] Implement **SIMT** versions of the attention kernels.
 - [ ] Implement a **RoPE (rotary positional embedding) kernel**.
 - [ ] Finish the **execution graphs** that connect model operations.
@@ -80,6 +96,7 @@ The attention and RMSNorm tests compare GPU outputs against CPU reference implem
 
 ### Longer-term plans
 
+- [ ] Profile and optimize the baseline GPU kernels across varying workloads and GPU architectures.
 - [ ] Develop more specialized attention kernels for different head sizes and workloads.
 - [ ] Introduce architecture-specific implementations, **starting with NVIDIA Blackwell**, to take advantage of newer GPU capabilities.
 
@@ -103,5 +120,7 @@ InferenceEngine/
 ---
 
 **Follow the development:** [YouTube — @SevyWagner](https://www.youtube.com/@SevyWagner)
+
 License: This project is licensed under the Apache License, Version 2.0. See LICENSE for details.
+
 Copyright (c) 2026 Severin Wagner

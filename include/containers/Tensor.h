@@ -30,15 +30,15 @@ class Tensor {
   
  public:
   Tensor() = delete;
- Tensor(::Memory::HostArena &ha, const ::std::vector<u64> &dims) : _dims{dims} {
+  Tensor(::Memory::HostArena &ha, const ::std::vector<u64> &dims) : _dims{dims} {
     _size = ::std::accumulate(dims.begin(), dims.end(), 1, ::std::multiplies<>{});
     _data = (T *) ha.allocate(_size * sizeof(T));
   }
   
- Tensor(T *data, const ::std::vector<u64> &dims) : _data{data}, _dims{dims} {
+  Tensor(T *data, const ::std::vector<u64> &dims) : _data{data}, _dims{dims} {
     _size = ::std::accumulate(dims.begin(), dims.end(), 1, ::std::multiplies<>{});
   }
-
+  
   Tensor(const Tensor &) = delete;
   Tensor(Tensor &&other) {
     this->move(::std::move(other));
@@ -62,7 +62,8 @@ class Tensor {
   T *get_ptr() {
     return _data;
   }
-  
+
+  // TODO: modify structure of this class to support purely device allocated tensors
   T *copy_to_cuda(::Memory::DeviceArena &da) {
     T *res = (T *) da.allocate(_size * sizeof(T));
     CUDA_CHECK(cudaMemcpy(res, _data, _size * sizeof(T), cudaMemcpyHostToDevice));

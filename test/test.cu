@@ -159,6 +159,93 @@ TEST(AttentionSuite, GQAPrefillNumericalCorrectness) {
   }
 }
 
+TEST(AttentionSuite, GQADecodeNumericalCorrectness) {
+  auto N_TEST_VALUES = 3;
+  size_t d_model[] = { 4096, 8192, 16384 };
+  size_t n_q_heads[] = { 32, 64, 128 };
+  size_t n_kv_heads[] = { 4, 8, 8 };
+  size_t d_head = 128;
+  size_t seq_len[] = { 19, 127, 1024 };
+  size_t kv_dim[] = { n_kv_heads[0] * d_head, n_kv_heads[1] * d_head, n_kv_heads[2] * d_head };
+
+  auto &ha = TestEnvironment::get_host_arena();
+  auto &da = TestEnvironment::get_device_arena();
+
+  for (int test{}; test < N_TEST_VALUES; test++) {
+    ::std::vector<u64> q_dims = { 1, d_model[test] };
+    ::std::vector<u64> k_dims = { seq_len[test], kv_dim[test] };
+    ::std::vector<u64> v_dims = { seq_len[test], kv_dim[test] };
+    ::std::vector<u64> o_dims = { seq_len[test], d_model[test] };
+
+    ::Tensor<cute::half_t> Q_h(ha, q_dims);
+    ::Tensor<cute::half_t> K_h(ha, k_dims);
+    ::Tensor<cute::half_t> V_h(ha, v_dims);
+    ::Tensor<cute::half_t> O_h(ha, o_dims);
+    ::Tensor<f32> O_cpu(ha, o_dims);
+  
+    for (auto i{0uz}; i < Q_h.size(); i++)
+      Q_h.get_ptr()[i] = 2 * (rand() / double(RAND_MAX)) - 1;
+
+    for (auto i{0uz}; i < K_h.size(); i++)
+      K_h.get_ptr()[i] = 2 * (rand() / double(RAND_MAX)) - 1;
+
+    for (auto i{0uz}; i < V_h.size(); i++)
+      V_h.get_ptr()[i] = 2 * (rand() / double(RAND_MAX)) - 1;
+  
+    for (auto i{0uz}; i < O_h.size(); i++) {
+      O_h.get_ptr()[i] = 0.0;
+      O_cpu.get_ptr()[i] = 0.0;
+    }
+  
+    auto Q_d = Q_h.copy_to_cuda(da);
+    auto K_d = K_h.copy_to_cuda(da);
+    auto V_d = V_h.copy_to_cuda(da);
+    auto O_d = O_h.copy_to_cuda(da);
+
+    DecoderLayer::gqa_decode<::cute::half_t,
+			      ::cute::half_t,
+			      ::cute::half_t,
+			      f32,
+			      ::cute::half_t>(Q_d,
+					      K_d,
+					      V_d,
+					      O_d,
+					      d_model[test],
+					      n_q_heads[test],
+					      n_kv_heads[test],
+					      d_head,
+					      seq_len[test],
+					      ha,
+					      da);
+
+    O_h.copy_to_host(O_d);
+
+    for (u32 i = 0; i < 1; i++) {
+      cute::half_t *q = Q_h.get_ptr() + d_model[test] * i;
+      f32 *attn = O_cpu.get_ptr() + d_model[test] * i;
+    
+      DecoderLayer::grouped_query_attention(q, K_h.get_ptr(), V_h.get_ptr(),
+					    attn,
+					    seq_len[test] - 1,
+					    n_q_heads[test],
+					    n_kv_heads[test],
+					    d_model[test]);
+    }
+
+    auto o_cpu_it = O_cpu.get_ptr();
+    auto o_gpu_it = O_h.get_ptr();
+    float atol = 1e-3;
+    float rtol = 1e-2;
+
+    for (auto i{0uz}; i < O_cpu.size(); i++)
+      ASSERT_LE(::std::abs(o_gpu_it[i] - o_cpu_it[i]), atol + rtol * ::std::abs(o_cpu_it[i]));
+
+    ha.reset();
+    da.reset();
+  }
+
+}
+
 TEST(NormalizationSuite, RMSNormCorrectness) {
   auto N_TEST_VALUES = 3;
   size_t d_model[N_TEST_VALUES] = { 3072, 5120, 16376 };
